@@ -1,13 +1,16 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
-  /* config options here */
+  output: "standalone",
+  serverExternalPackages: ["bcrypt"],
   eslint: {
     ignoreDuringBuilds: true,
   },
-  images: {
-    domains: ['avatars.githubusercontent.com'],
-  }
+  experimental: {
+    serverActions: {
+      bodySizeLimit: "10mb",
+    },
+  },
 };
 
 export default nextConfig;

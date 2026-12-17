@@ -8,11 +8,15 @@ import { Item } from "@/types/item";
 
 export async function editItem(item: Item, itemId: string, isDefault: boolean) {
   const session = await auth();
-  const itemTypeId = await getItemTypeId(item.itemType, isDefault);
 
   if (!session || !session.user || !session.user.id) {
-    console.error("Failed to create collection");
+    console.error("User not authenticated");
     return;
+  }
+
+  const itemTypeId = await getItemTypeId(item.itemType, isDefault);
+  if (!itemTypeId?.id) {
+    throw new Error(`Item type "${item.itemType}" not found`);
   }
 
   try {

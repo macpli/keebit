@@ -1,0 +1,13 @@
+.git
+.gitignore
+.next
+node_modules
+.env
+.env.*
+!.env.example
+.idea
+*.log
+README.md
+image.png
+docker-compose.yml
+start.sh

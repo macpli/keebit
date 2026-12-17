@@ -1,6 +1,7 @@
 "use client";
 import { useState, useRef, useEffect } from "react";
 import { useSession } from "next-auth/react";
+import { useRouter } from "next/navigation";
 
 import Image from "next/image";
 
@@ -30,8 +31,9 @@ import getItemTypes from "../_actions/getItemTypes";
 import getDefaultItemTypes from "../_actions/getDefaultItemTypes";
 import { Item } from "@/types/item";
 import addItem from "../_actions/addItem";
+import createCollectionFromBuild from "../_actions/createCollectionFromBuild";
 
-// Mock switch types for recommendations
+// Curated switch catalog for recommendations
 const switchTypes = [
   {
     name: "Gateron Black Ink V2",
@@ -44,12 +46,13 @@ const switchTypes = [
   { name: "Boba U4T", type: "Tactile", force: "Medium-Heavy", sound: "Thocky" },
   { name: "Alpaca", type: "Linear", force: "Medium", sound: "Muted" },
   { name: "NK Cream", type: "Linear", force: "Medium-Heavy", sound: "Clacky" },
-  { name: "Zealios V2", type: "Tactile", force: "Heavy", sound: "Tactile" },
-  { name: "Tangerine", type: "Linear", force: "Light", sound: "Smooth" },
+  { name: "Gateron Baby Kangaroo", type: "Tactile", force: "Medium", sound: "Poppy" },
+  { name: "Tangerine", type: "Linear", force: "Light", sound: "Poppy" },
 ];
 
 export default function ToolboxPage() {
-  const apiUrl = process.env.NEXT_PUBLIC_AI_API_BASE_URL;
+  const router = useRouter();
+  const apiUrl = process.env.NEXT_PUBLIC_AI_API_BASE_URL || "/api/ai";
 
   const [activeTab, setActiveTab] = useState("detect");
   const [collections, setCollections] = useState<any[]>([]);
@@ -83,6 +86,12 @@ export default function ToolboxPage() {
   });
   const [isGenerating, setIsGenerating] = useState(false);
   const [generatedBuild, setGeneratedBuild] = useState<any | null>(null);
+  const [detectError, setDetectError] = useState<string | null>(null);
+  const [buildError, setBuildError] = useState<string | null>(null);
+  const [isCreatingBuildCollection, setIsCreatingBuildCollection] = useState(false);
+  const [addError, setAddError] = useState<string | null>(null);
+  const [isAddingComponent, setIsAddingComponent] = useState(false);
+  const [hasSearchedSwitches, setHasSearchedSwitches] = useState(false);
 
   // For switch recommender
   const [preferredType, setPreferredType] = useState<string>("all");
@@ -119,7 +128,9 @@ export default function ToolboxPage() {
     if (file && file.type.startsWith("image/")) {
       const url = URL.createObjectURL(file);
       setImageUrl(url);
+      setImageFile(file);
       setDetectionResults([]);
+      setDetectError(null);
     }
   };
 
@@ -132,6 +143,7 @@ export default function ToolboxPage() {
     const formData = new FormData();
     formData.append("file", imageFile);
     setIsAnalyzing(true);
+    setDetectError(null);
 
     try {
       const res = await fetch(apiUrl + "/classify", {
@@ -139,12 +151,10 @@ export default function ToolboxPage() {
         body: formData,
       });
 
-      if (!res.ok) {
-        throw new Error("Network response was not ok");
-      }
-
       const data = await res.json();
-      console.log("Detection results:", data);
+      if (!res.ok) {
+        throw new Error(data?.error || "Failed to classify image");
+      }
 
       const formatted = Object.entries(data).map(([component, confidence]) => ({
         component,
@@ -156,8 +166,9 @@ export default function ToolboxPage() {
         .slice(0, 3);
 
       setDetectionResults(sorted);
-    } catch (err) {
+    } catch (err: any) {
       console.error(err);
+      setDetectError(err?.message || "Failed to analyze image.");
     } finally {
       setIsAnalyzing(false);
     }
@@ -177,6 +188,7 @@ export default function ToolboxPage() {
     };
 
     setIsGenerating(true);
+    setBuildError(null);
 
     try {
       const res = await fetch(apiUrl + "/suggest-build", {
@@ -188,19 +200,30 @@ export default function ToolboxPage() {
       });
       const data = await res.json();
 
+      if (!res.ok || !data?.components) {
+        throw new Error(data?.error || "Failed to generate build suggestion.");
+      }
+
       const proposedBuild = {
         description: data.description,
         layout: data.layout,
         soundProfile: data.soundProfile,
-        swtichType: data.swtichType,
+        switchType: data.switchType || data.swtichType,
         totalPrice: data.totalPrice,
-        components: data.components,
+        source: data.source,
+        components: {
+          case: data.components.case,
+          switches: data.components.switches || data.components.swtiches,
+          keycaps: data.components.keycaps,
+          pcb: data.components.pcb,
+          stabilizers: data.components.stabilizers,
+        },
       };
 
       setGeneratedBuild(proposedBuild);
-      setIsGenerating(false);
-    } catch (err) {
+    } catch (err: any) {
       console.error(err);
+      setBuildError(err?.message || "AI service is unavailable.");
     } finally {
       setIsGenerating(false);
     }
@@ -239,41 +262,80 @@ export default function ToolboxPage() {
       return Math.abs(aForce - forceValue) - Math.abs(bForce - forceValue);
     });
 
+    setHasSearchedSwitches(true);
     setRecommendedSwitches(filtered);
+  };
+
+  const handleCreateBuildCollection = async () => {
+    if (!generatedBuild || isCreatingBuildCollection) return;
+    if (!session?.user?.id) {
+      setBuildError("Please log in to save a build as a collection.");
+      return;
+    }
+    setIsCreatingBuildCollection(true);
+    setBuildError(null);
+    try {
+      const res = await createCollectionFromBuild(generatedBuild);
+      router.push(`/collections/${res.collectionId}`);
+    } catch (err: any) {
+      console.error("Failed to create collection from build:", err);
+      setBuildError(err?.message || "Failed to create collection.");
+    } finally {
+      setIsCreatingBuildCollection(false);
+    }
   };
 
   const matchDetectedType = () => {
     if (!selectedComponent) return;
-    console.log(selectedComponent);
-    console.log(itemTypes);
 
     const selectedWords = selectedComponent.toLowerCase().split(" ");
 
     const match = itemTypes.find((itemType) =>
       selectedWords.some((word) => itemType.name.toLowerCase().includes(word))
     );
-    if (match) {
-      setMatchedItemType(match);
-    }
-
-    console.log("Matched item type:", match);
+    setMatchedItemType(match ?? null);
+    setSelectedItemTypeId(match?.id ?? "");
   };
 
   const addDetctedItemToCollection = async () => {
+    const chosenType =
+      itemTypes.find((t) => t.id === selectedItemTypeId) || matchedItemType;
+
+    if (!componentName.trim()) {
+      setAddError("Please enter a component name.");
+      return;
+    }
+    if (!chosenType) {
+      setAddError("Please select an item type.");
+      return;
+    }
+    if (!selectedCollectionId) {
+      setAddError("Please select a collection.");
+      return;
+    }
+
+    setAddError(null);
+    setIsAddingComponent(true);
+
     const item: any = {
-      name: componentName,
-      description: componentDescription,
-      itemType: matchedItemType ? matchedItemType.name : "",
+      name: componentName.trim(),
+      description: componentDescription.trim(),
+      itemType: chosenType.name,
       quantity: componentQuantity,
       additionalData: {},
     };
-    console.log("ITEM: " + item);
 
     try {
-      await addItem(item, selectedCollectionId, true);
-      console.log("Item added successfully");
-    } catch (error) {
+      const isDefaultType = Boolean((chosenType as any).is_default ?? true);
+      await addItem(item, selectedCollectionId, isDefaultType);
+      setShowAddDialog(false);
+      setComponentName("");
+      setComponentDescription("");
+    } catch (error: any) {
       console.error("Error adding item:", error);
+      setAddError(error?.message || "Failed to add component.");
+    } finally {
+      setIsAddingComponent(false);
     }
   };
 
@@ -397,7 +459,14 @@ export default function ToolboxPage() {
                         variant="outline"
                         size="sm"
                         className="absolute top-2 right-2"
-                        onClick={() => setImageUrl(null)}
+                        onClick={() => {
+                          if (imageUrl) URL.revokeObjectURL(imageUrl);
+                          setImageUrl(null);
+                          setImageFile(null);
+                          setDetectionResults([]);
+                          setDetectError(null);
+                          if (fileInputRef.current) fileInputRef.current.value = "";
+                        }}
                       >
                         <X className="h-4 w-4" />
                       </UI.Button>
@@ -436,6 +505,11 @@ export default function ToolboxPage() {
                     <h3 className="text-lg font-medium mb-2">
                       Detection Results
                     </h3>
+                    {detectError && (
+                      <p className="text-sm text-destructive bg-destructive/10 rounded-md p-2.5 mb-3">
+                        {detectError}
+                      </p>
+                    )}
                     {imageUrl &&
                       !isAnalyzing &&
                       detectionResults.length === 0 && (
@@ -491,15 +565,6 @@ export default function ToolboxPage() {
                       </div>
                     )}
                   </div>
-
-                  {detectionResults.length > 0 && (
-                    <div className="mt-auto">
-                      <UI.Button className="w-full">
-                        <Keyboard className="h-4 w-4 mr-2" />
-                        Create Collection from Results
-                      </UI.Button>
-                    </div>
-                  )}
                 </div>
               </div>
             </UI.CardContent>
@@ -645,6 +710,11 @@ export default function ToolboxPage() {
                       </>
                     )}
                   </UI.Button>
+                  {buildError && (
+                    <p className="text-sm text-destructive bg-destructive/10 rounded-md p-2.5">
+                      {buildError}
+                    </p>
+                  )}
                 </div>
 
                 {/* Generated Build */}
@@ -652,11 +722,28 @@ export default function ToolboxPage() {
                   {generatedBuild ? (
                     <div className="space-y-4">
                       <div>
-                        <h3 className="text-xl font-bold">
-                          {/* {generatedBuild.name} */}
-                          AI Generated Build
-                        </h3>
-                        <p className="text-muted-foreground">
+                        <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                          <h3 className="text-xl font-bold">
+                            AI Generated Build
+                          </h3>
+                          {generatedBuild.totalPrice && (
+                            <UI.Badge variant="secondary">
+                              Est. {generatedBuild.totalPrice}
+                            </UI.Badge>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap gap-1.5 mb-2">
+                          {generatedBuild.layout && (
+                            <UI.Badge variant="outline">{generatedBuild.layout}</UI.Badge>
+                          )}
+                          {generatedBuild.switchType && (
+                            <UI.Badge variant="outline">{generatedBuild.switchType}</UI.Badge>
+                          )}
+                          {generatedBuild.soundProfile && (
+                            <UI.Badge variant="outline">{generatedBuild.soundProfile}</UI.Badge>
+                          )}
+                        </div>
+                        <p className="text-muted-foreground text-sm">
                           {generatedBuild.description}
                         </p>
                       </div>
@@ -708,8 +795,22 @@ export default function ToolboxPage() {
                       </div>
 
                       <div className="flex justify-end gap-2 pt-4">
-                        <UI.Button variant="outline">Refine Build</UI.Button>
-                        <UI.Button>Create Collection</UI.Button>
+                        <UI.Button
+                          onClick={handleCreateBuildCollection}
+                          disabled={isCreatingBuildCollection}
+                        >
+                          {isCreatingBuildCollection ? (
+                            <>
+                              <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                              Creating Collection...
+                            </>
+                          ) : (
+                            <>
+                              <PlusCircle className="h-4 w-4 mr-2" />
+                              Create Collection
+                            </>
+                          )}
+                        </UI.Button>
                       </div>
                     </div>
                   ) : (
@@ -855,6 +956,15 @@ export default function ToolboxPage() {
                       >
                         Poppy
                       </UI.Badge>
+                      <UI.Badge
+                        variant={
+                          preferredSound === "clicky" ? "default" : "outline"
+                        }
+                        className="cursor-pointer"
+                        onClick={() => setPreferredSound("clicky")}
+                      >
+                        Clicky
+                      </UI.Badge>
                     </div>
                   </div>
 
@@ -889,15 +999,19 @@ export default function ToolboxPage() {
                                 {sw.sound}
                               </UI.Badge>
                             </div>
-                            <div className="flex justify-end mt-2">
-                              <UI.Button variant="ghost" size="sm">
-                                Learn More
-                                <ChevronRight className="h-4 w-4 ml-1" />
-                              </UI.Button>
-                            </div>
                           </div>
                         ))}
                       </div>
+                    </div>
+                  ) : hasSearchedSwitches ? (
+                    <div className="flex flex-col items-center justify-center h-full py-8 text-center">
+                      <Layers className="h-12 w-12 text-muted-foreground mb-4" />
+                      <h3 className="text-lg font-medium mb-2">
+                        No matching switches
+                      </h3>
+                      <p className="text-muted-foreground max-w-md">
+                        Try loosening your switch type or sound profile filters.
+                      </p>
                     </div>
                   ) : (
                     <div className="flex flex-col items-center justify-center h-full py-8 text-center">
@@ -929,6 +1043,11 @@ export default function ToolboxPage() {
           </UI.DialogHeader>
 
           <div className="space-y-4 py-4">
+            {addError && (
+              <p className="text-sm text-destructive bg-destructive/10 rounded-md p-2.5">
+                {addError}
+              </p>
+            )}
             <div className="space-y-2">
               <UI.Label htmlFor="component-name">Component Name</UI.Label>
               <UI.Input
@@ -951,24 +1070,19 @@ export default function ToolboxPage() {
             </div>
 
             <div className="space-y-2">
-              <UI.Label htmlFor="collection">Item Type</UI.Label>
+              <UI.Label htmlFor="detected-item-type">Item Type</UI.Label>
 
               <UI.Select
-                defaultValue={matchedItemType ? matchedItemType.id : ""}
+                value={selectedItemTypeId || matchedItemType?.id || ""}
+                onValueChange={setSelectedItemTypeId}
               >
-                <UI.SelectTrigger id="collection">
+                <UI.SelectTrigger id="detected-item-type">
                   <UI.SelectValue placeholder="Select item type" />
                 </UI.SelectTrigger>
 
                 <UI.SelectContent>
-                  {matchedItemType && (
-                    <UI.SelectItem value={matchedItemType.id}>
-                      {/* {matchedItemType.name} */}
-                    </UI.SelectItem>
-                  )}
-
                   {itemTypes.map((itemType, rx) => (
-                    <UI.SelectItem key={rx} value={itemType.id}>
+                    <UI.SelectItem key={itemType.id || rx} value={itemType.id}>
                       {itemType.name}
                     </UI.SelectItem>
                   ))}
@@ -977,13 +1091,12 @@ export default function ToolboxPage() {
             </div>
 
             <div className="space-y-2">
-              <UI.Label htmlFor="collection">Add to Collection</UI.Label>
+              <UI.Label htmlFor="detected-collection">Add to Collection</UI.Label>
               <UI.Select
-                defaultValue=""
                 value={selectedCollectionId}
                 onValueChange={setSelectedCollectionId}
               >
-                <UI.SelectTrigger id="collection">
+                <UI.SelectTrigger id="detected-collection">
                   <UI.SelectValue placeholder="Select collection" />
                 </UI.SelectTrigger>
                 <UI.SelectContent>
@@ -1005,12 +1118,11 @@ export default function ToolboxPage() {
               Cancel
             </UI.Button>
             <UI.Button
-              onClick={() => (
-                addDetctedItemToCollection(), setShowAddDialog(false)
-              )}
+              onClick={addDetctedItemToCollection}
+              disabled={isAddingComponent}
             >
               <Check className="h-4 w-4 mr-2" />
-              Add Component
+              {isAddingComponent ? "Adding..." : "Add Component"}
             </UI.Button>
           </UI.DialogFooter>
         </UI.DialogContent>

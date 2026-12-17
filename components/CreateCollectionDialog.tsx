@@ -4,7 +4,7 @@ import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import * as z from "zod";
 
-import { PlusCircle, ImagePlus, X } from "lucide-react";
+import { ImagePlus, X } from "lucide-react";
 import { Button, Input, Label } from "@/components/ui/index";
 import { addCollection } from "../app/(root)/_actions/addCollection";
 import { editCollection } from "@/app/(root)/_actions/editCollection";
@@ -12,12 +12,13 @@ import { editCollection } from "@/app/(root)/_actions/editCollection";
 import { encodeImageToBase64 } from "@/lib/encodeImageToBase64";
 import { Collection } from "@/types/collection";
 
-// Validation schema using zod
 const formSchema = z.object({
-  name: z.string().min(1, { message: "Name cannot be empty." }),
+  name: z.string().trim().min(1, { message: "Name cannot be empty." }),
   description: z
     .string()
-    .min(10, { message: "Description must be at least 10 characters." }),
+    .max(500, { message: "Description cannot exceed 500 characters." })
+    .optional()
+    .default(""),
   imageBase64: z.string().optional(),
 });
 
@@ -27,7 +28,7 @@ const CreateCollectionDialog = ({
   onClose,
   collection,
 }: {
-  type: string;
+  type: "add" | "edit" | string;
   collectionId?: string;
   onClose?: () => void;
   collection?: Collection;
@@ -35,10 +36,10 @@ const CreateCollectionDialog = ({
   const [image, setImage] = useState<string | null>(
     collection?.image ? `data:image/png;base64,${collection.image}` : null
   );
-
   const [base64image, setBase64Image] = useState<string | null>(
     collection?.image || null
   );
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const form = useForm<z.infer<typeof formSchema>>({
@@ -55,7 +56,7 @@ const CreateCollectionDialog = ({
     if (file) {
       const base64String = await encodeImageToBase64(file);
       const strippedBase64String = base64String.replace(
-        /^data:image\/[a-z]+;base64,/,
+        /^data:image\/[^;]+;base64,/,
         ""
       );
       setBase64Image(strippedBase64String);
@@ -74,25 +75,40 @@ const CreateCollectionDialog = ({
   };
 
   const handleSubmit = async (data: z.infer<typeof formSchema>) => {
+    setSubmitError(null);
     const formData = new FormData();
-    formData.append("name", data.name);
-    formData.append("description", data.description);
+    formData.append("name", data.name.trim());
+    formData.append("description", (data.description || "").trim());
     if (data.imageBase64) {
       formData.append("imageBase64", data.imageBase64);
     }
 
-    if (type === "add") {
-      await addCollection(formData);
-    } else if (type === "edit") {
-      if (!collectionId || !onClose) return;
-      await editCollection(formData, collectionId);
-      onClose();
+    try {
+      if (type === "add") {
+        await addCollection(formData);
+        form.reset();
+        setImage(null);
+        setBase64Image(null);
+        onClose?.();
+      } else if (type === "edit") {
+        if (!collectionId) return;
+        await editCollection(formData, collectionId);
+        onClose?.();
+      }
+    } catch (err: any) {
+      console.error("Failed to save collection:", err);
+      setSubmitError(err?.message || "Failed to save collection.");
     }
   };
 
   return (
     <form onSubmit={form.handleSubmit(handleSubmit)}>
       <div className="space-y-4">
+        {submitError && (
+          <p className="text-sm text-destructive bg-destructive/10 rounded-md p-2.5">
+            {submitError}
+          </p>
+        )}
         <div className="space-y-2">
           <Label htmlFor="name" className="text-right">
             Name
@@ -101,11 +117,14 @@ const CreateCollectionDialog = ({
             {...form.register("name")}
             id="name"
             name="name"
+            placeholder="e.g. Daily Driver 65%"
             className="col-span-3"
           />
-          <p className="text-sm text-red-500">
-            {form.formState.errors.name?.message}
-          </p>
+          {form.formState.errors.name?.message && (
+            <p className="text-sm text-destructive">
+              {form.formState.errors.name.message}
+            </p>
+          )}
         </div>
         <div className="space-y-2">
           <Label htmlFor="description" className="text-right">
@@ -115,15 +134,18 @@ const CreateCollectionDialog = ({
             {...form.register("description")}
             id="description"
             name="description"
+            placeholder="Short description of this collection"
             className="col-span-3"
           />
-          <p className="text-sm text-red-500">
-            {form.formState.errors.description?.message}
-          </p>
+          {form.formState.errors.description?.message && (
+            <p className="text-sm text-destructive">
+              {form.formState.errors.description.message}
+            </p>
+          )}
         </div>
 
         <div className="space-y-2">
-          <Label htmlFor="image">Image</Label>
+          <Label htmlFor="image">Image (optional)</Label>
           <div className="flex flex-col gap-4">
             <div
               className="border-2 border-dashed border-muted-foreground/25 rounded-lg p-4 flex flex-col items-center justify-center cursor-pointer hover:border-muted-foreground/50 transition-colors"
@@ -171,8 +193,16 @@ const CreateCollectionDialog = ({
           </div>
         </div>
       </div>
-      <Button type="submit" className="mt-4 w-full">
-        Submit
+      <Button
+        type="submit"
+        className="mt-4 w-full"
+        disabled={form.formState.isSubmitting}
+      >
+        {form.formState.isSubmitting
+          ? "Saving..."
+          : type === "edit"
+          ? "Save Changes"
+          : "Create Collection"}
       </Button>
     </form>
   );

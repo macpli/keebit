@@ -42,33 +42,36 @@ export default function AddItemForm({
   const [additionalDataPairs, setAdditionalDataPairs] = useState([
     { key: "", value: "" },
   ]);
-  const [customTypes, setCustomTypes] = useState<string[]>([]);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [customTypes, setCustomTypes] = useState<any[]>([]);
   const [defaultItemTypes, setDefaultItemTypes] = useState<ItemType[]>([]);
-  const formSchema = z.object({
-    type: z.enum(["item", "container", "createItemType"]),
-    itemType: z
-      .union([
-        z.enum(
-          (defaultItemTypes.length > 0
-            ? defaultItemTypes.map((type) => type.name)
-            : ["placeholder"]) as [string, ...string[]]
-        ),
-        z.string(),
-      ])
-      .optional(),
-    name: z.string().min(2, { message: "Name must be at least 2 characters." }),
-    description: z
-      .string()
-      .min(10, { message: "Description must be at least 10 characters." }),
-    quantity: z
-      .number()
-      .min(1, { message: "Quantity must be at least 1." })
-      .optional(),
-  });
+  const formSchema = z
+    .object({
+      type: z.enum(["item", "container", "createItemType"]),
+      itemType: z.string().optional(),
+      name: z.string().trim().min(2, { message: "Name must be at least 2 characters." }),
+      description: z.string().max(500).optional().default(""),
+      quantity: z.coerce
+        .number()
+        .min(1, { message: "Quantity must be at least 1." })
+        .optional()
+        .default(1),
+    })
+    .superRefine((data, ctx) => {
+      if (data.type === "item" && (!data.itemType || !data.itemType.trim())) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["itemType"],
+          message: "Please select an item type.",
+        });
+      }
+    });
 
   const form = useForm<z.infer<typeof formSchema>>({
     resolver: zodResolver(formSchema),
     defaultValues: {
+      type: "item",
+      itemType: "",
       name: "",
       description: "",
       quantity: 1,
@@ -113,7 +116,7 @@ export default function AddItemForm({
     fetchItemTypes();
   }, []);
 
-  const handleSubmit = (data: any) => {
+  const handleSubmit = async (data: any) => {
     // Only include non-empty key-value pairs
     const validPairs = additionalDataPairs.filter((pair) => pair.key.trim() !== "")
 
@@ -126,36 +129,44 @@ export default function AddItemForm({
         }
       })
       data.additionalData = additionalData
+    } else {
+      data.additionalData = {}
     }
 
-    onSubmit(data)
+    await onSubmit(data)
   }
 
   const onSubmit = async (data: any) => {
+    setSubmitError(null);
     try {
       if (selectedType === "item") {
-        let isDefaultType = false;
-        isDefaultType = defaultItemTypes.some(
+        const isDefaultType = defaultItemTypes.some(
           (type) => type.name === data.itemType
         );
 
         await addItem(data, collectionId, isDefaultType);
       } else if (selectedType === "container") {
-        await addContainer(data.name, data.description, collectionId);
+        await addContainer(data.name, data.description || "", collectionId);
       } else if (selectedType === "createItemType") {
         await addItemType(data);
       } else {
-        console.error("Invalid Type");
+        throw new Error("Invalid Type");
       }
-      onSuccess(); // Call the success callback
-    } catch (error) {
+      onSuccess();
+    } catch (error: any) {
       console.error("Error submitting form:", error);
+      setSubmitError(error?.message || "Failed to save. Please try again.");
     }
   };
 
   return (
     <Form {...form}>
-      <form onSubmit={form.handleSubmit(handleSubmit)} className="space-y-8">
+      <form onSubmit={form.handleSubmit(handleSubmit)} className="space-y-6">
+        {submitError && (
+          <p className="text-sm text-destructive bg-destructive/10 rounded-md p-2.5">
+            {submitError}
+          </p>
+        )}
         <FormField
           control={form.control}
           name="type"
@@ -354,7 +365,9 @@ export default function AddItemForm({
           </div>
         )}
 
-        <Button type="submit">Submit</Button>
+        <Button type="submit" disabled={form.formState.isSubmitting} className="w-full">
+          {form.formState.isSubmitting ? "Saving..." : "Submit"}
+        </Button>
       </form>
     </Form>
   );

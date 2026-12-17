@@ -14,6 +14,9 @@ interface Item {
 export default async function addItem(item: Item, collectionId: string, isDefault: boolean) {
     
     const itemTypeId = await getItemTypeId(item.itemType, isDefault);
+    if (!itemTypeId?.id) {
+        throw new Error(`Item type "${item.itemType}" not found`);
+    }
     console.log("Collection ID: ", collectionId);
     try {
         const { rows } = await pool.query(

@@ -1,11 +1,10 @@
 "use client";
 import { Collection } from "@/types/collection";
-import { useParams, useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
-import Link from "next/link";
+import { useParams } from "next/navigation";
+import { useEffect, useState, useCallback } from "react";
+import { useSession } from "next-auth/react";
 
 import { Item } from "@/types/item";
-
 import * as UI from "@/components/ui/index";
 
 import {
@@ -13,12 +12,11 @@ import {
   MoreVertical,
   Trash2,
   Pencil,
-  ChevronLeft,
   Share,
-  PackageOpen as ContainerIcon,
+  Lock,
+  Globe,
   Component,
   AlertCircle,
-  ArchiveRestore,
   PackageOpen,
   Package,
 } from "lucide-react";
@@ -26,23 +24,35 @@ import {
 import AddItemForm from "@/components/AddItemForm";
 import ItemView from "@/components/ItemView/ItemView";
 import EditItemForm from "@/components/EditItemForm";
+import Spinner from "@/components/Spinner";
 import { publishCollection } from "../../_actions/publishCollection";
 import deleteItem from "../../_actions/deleteItem";
-import { revalidatePath } from "next/cache";
 import moveItemToContainer from "../../_actions/moveItemToContainer";
 import removeItemFromContainer from "../../_actions/removeItemFromContainer";
 import deleteContainer from "../../_actions/deleteContainer";
-import { set } from "react-hook-form";
+
+interface CollectionStructure extends Collection {
+  collectionId?: string;
+  userId: string;
+  isPublic: boolean;
+  containers: {
+    containerId: string;
+    name: string;
+    items: Item[];
+  }[];
+  itemsWithoutContainers: Item[];
+}
 
 export default function CollectionPage() {
-  const [collectionItems, setCollectionItems] = useState<Collection>();
-  const [itemsWithoutContainers, setItemsWithoutContainers] = useState([]);
-  const [containers, setContainers] = useState([]);
+  const [collectionData, setCollectionData] = useState<CollectionStructure | null>(null);
+  const [itemsWithoutContainers, setItemsWithoutContainers] = useState<Item[]>([]);
+  const [containers, setContainers] = useState<CollectionStructure["containers"]>([]);
+  const [isLoading, setIsLoading] = useState(true);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
   const [isPublishDialogOpen, setIsPublishDialogOpen] = useState(false);
-  const [isCreateNewCollectionDialogOpen, setIsCreateNewCollectionDialogOpen] =
-    useState(false);
-  const [isItemViewOpen, setIsItemViewOpen] = useState(false);
-  const [itemToDisplay, setItemToDisplay] = useState<Item>();
+  const [isCreateDialogOpen, setIsCreateDialogOpen] = useState(false);
+  const [itemToDisplay, setItemToDisplay] = useState<Item | undefined>(undefined);
 
   const [isEditDialogOpen, setIsEditDialogOpen] = useState(false);
   const [itemToEdit, setItemToEdit] = useState<Item | null>(null);
@@ -50,96 +60,94 @@ export default function CollectionPage() {
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [itemToDelete, setItemToDelete] = useState<string | null>(null);
 
-  const [deleteContainerDialogOpen, setDeleteContainerDialogOpen] =
-    useState(false);
-  const [containerToDelete, setContainerToDelete] = useState<string | null>(
-    null
-  );
-
-  const [showActions, setShowActions] = useState<string | null>(null);
+  const [deleteContainerDialogOpen, setDeleteContainerDialogOpen] = useState(false);
+  const [containerToDelete, setContainerToDelete] = useState<string | null>(null);
 
   const params = useParams<{ collectionId: string }>();
-  const baseUrl = process.env.NEXT_PUBLIC_API_BASE_URL;
-  const router = useRouter();
+  const { data: session } = useSession();
+
+  const isOwner =
+    Boolean(session?.user?.id) &&
+    Boolean(collectionData?.userId) &&
+    String(session?.user?.id) === String(collectionData?.userId);
+
+  const fetchData = useCallback(async () => {
+    if (!params.collectionId) return;
+    try {
+      const res = await fetch(
+        `/api/collectionStructure/${params.collectionId}`,
+        { cache: "no-store" }
+      );
+      const data = await res.json();
+      if (!res.ok) {
+        setErrorMessage(data?.error || "Failed to load collection.");
+        setCollectionData(null);
+        return;
+      }
+
+      const col: CollectionStructure = data.collection;
+      const looseItems: Item[] = Array.isArray(col.itemsWithoutContainers)
+        ? col.itemsWithoutContainers
+        : [];
+      const containerList = Array.isArray(col.containers) ? col.containers : [];
+
+      setCollectionData(col);
+      setItemsWithoutContainers(looseItems);
+      setContainers(containerList);
+      setErrorMessage(null);
+
+      // Keep selected item synchronized with fresh data (or clear if deleted)
+      setItemToDisplay((prev) => {
+        if (!prev) return undefined;
+        const allItems: Item[] = [
+          ...looseItems,
+          ...containerList.flatMap((c) => (Array.isArray(c.items) ? c.items : [])),
+        ];
+        return allItems.find((i) => i.itemId === prev.itemId);
+      });
+    } catch (error) {
+      console.error("Failed to fetch collection content:", error);
+      setErrorMessage("Failed to load collection.");
+    } finally {
+      setIsLoading(false);
+    }
+  }, [params.collectionId]);
 
   useEffect(() => {
     fetchData();
-  }, []);
-
-  const fetchData = async () => {
-    const collectionData = await fetchCollectionContent(params.collectionId);
-    if (collectionData) {
-      getCollectionItems(collectionData);
-      getContainers(collectionData);
-    } else {
-      console.error("Failed to fetch collection content");
-    }
-  };
-
-  async function getCollectionItems(collection: any) {
-    if (collection.itemsWithoutContainers === null) return;
-
-    const items = collection.itemsWithoutContainers.map((item: Item) => {
-      return item;
-    });
-    setItemsWithoutContainers(items);
-  }
-
-  async function getContainers(collection: any) {
-    if (collection.containers === null) return;
-
-    const containers = collection.containers.map((container: any) => {
-      return container;
-    });
-    setContainers(containers);
-  }
-
-  async function fetchCollectionContent(collectionId: string) {
-    try {
-      const res = await fetch(
-        `${baseUrl}/api/collectionStructure/${collectionId}`,
-        {
-          cache: "no-store", // Avoid stale data
-        }
-      );
-      const data = await res.json();
-      setCollectionItems(data.collection);
-      return data.collection;
-    } catch (error) {
-      console.error("Failed to fetch collection content");
-      return null;
-    }
-  }
+  }, [fetchData]);
 
   const handleFormSuccess = async () => {
-    setIsCreateNewCollectionDialogOpen(false);
+    setIsCreateDialogOpen(false);
     await fetchData();
   };
 
-  const handlePublish = async () => {
-    await publishCollection(params.collectionId);
+  const handleTogglePublish = async () => {
+    if (!collectionData) return;
+    await publishCollection(params.collectionId, !collectionData.isPublic);
     setIsPublishDialogOpen(false);
+    await fetchData();
   };
 
-  const toggleItemView = (e: Item) => {
-    if (e === itemToDisplay) {
-      setIsItemViewOpen(!isItemViewOpen);
+  const toggleItemView = (item: Item) => {
+    if (item.itemId === itemToDisplay?.itemId) {
       setItemToDisplay(undefined);
-      return;
     } else {
-      setItemToDisplay(e);
-      setIsItemViewOpen(true);
+      setItemToDisplay(item);
     }
   };
 
-  const handleEditSucces = async () => {
+  const handleEditSuccess = async () => {
     setIsEditDialogOpen(false);
+    setItemToEdit(null);
     await fetchData();
   };
 
   const handleDeleteItem = async (itemId: string) => {
     await deleteItem(itemId);
-    fetchData();
+    setDeleteDialogOpen(false);
+    setItemToDelete(null);
+    await fetchData();
   };
 
   const handleMoveItemToContainer = async (
@@ -147,225 +155,279 @@ export default function CollectionPage() {
     containerId: string
   ) => {
     await moveItemToContainer(itemId, containerId);
-    fetchData();
+    await fetchData();
   };
 
   const handleRemoveItemFromContainer = async (itemId: string) => {
     await removeItemFromContainer(itemId);
-    fetchData();
+    await fetchData();
   };
 
   const handleDeleteContainer = async (containerId: string) => {
     await deleteContainer(containerId);
-    fetchData();
+    setDeleteContainerDialogOpen(false);
+    setContainerToDelete(null);
+    await fetchData();
   };
 
-  if (!params.collectionId) {
-    return <div>Collection not found</div>;
+  if (isLoading) {
+    return (
+      <div className="min-h-[60vh] flex items-center justify-center">
+        <Spinner />
+      </div>
+    );
   }
+
+  if (errorMessage || !collectionData) {
+    return (
+      <div className="container mx-auto p-8 text-center">
+        <h1 className="text-2xl font-bold mb-2">Collection unavailable</h1>
+        <p className="text-muted-foreground">
+          {errorMessage || "Collection not found."}
+        </p>
+      </div>
+    );
+  }
+
+  const isPublic = Boolean(collectionData.isPublic);
+
   return (
-    <div className="p-6">
-      <h1 className="text-2xl font-bold mb-2 ">{collectionItems?.name}</h1>
-      <p className="text-gray-600">{collectionItems?.description}</p>
+    <div className="container mx-auto p-6">
+      <div className="flex flex-wrap items-center gap-3 mb-2">
+        <h1 className="text-2xl font-bold">{collectionData.name}</h1>
+        <UI.Badge variant={isPublic ? "default" : "secondary"} className="gap-1">
+          {isPublic ? (
+            <>
+              <Globe className="h-3 w-3" /> Public
+            </>
+          ) : (
+            <>
+              <Lock className="h-3 w-3" /> Private
+            </>
+          )}
+        </UI.Badge>
+      </div>
+      {collectionData.description && (
+        <p className="text-muted-foreground">{collectionData.description}</p>
+      )}
 
-      <UI.Separator className="mt-2 mb-6" />
+      <UI.Separator className="mt-3 mb-6" />
 
-      <div className="flex gap-4 mb-4">
-        {/* <UI.Button asChild variant="outline" size="icon" className="mb-4">
-          <Link href="/">
-            <ChevronLeft />
-          </Link>
-        </UI.Button> */}
-
-        {/* Create new collection dialog */}
-        <UI.Dialog
-          open={isCreateNewCollectionDialogOpen}
-          onOpenChange={setIsCreateNewCollectionDialogOpen}
-        >
-          <div className="">
+      {isOwner && (
+        <div className="flex gap-3 mb-4">
+          {/* Add new item / container / item type */}
+          <UI.Dialog
+            open={isCreateDialogOpen}
+            onOpenChange={setIsCreateDialogOpen}
+          >
             <UI.DialogTrigger asChild>
-              <UI.Button
-                variant="outline"
-                onClick={() => setIsCreateNewCollectionDialogOpen(true)}
-              >
-                New
+              <UI.Button variant="outline">New</UI.Button>
+            </UI.DialogTrigger>
+
+            <UI.DialogContent className="sm:max-w-[460px] max-h-[90vh] overflow-y-auto">
+              <UI.DialogHeader>
+                <UI.DialogTitle>Add new</UI.DialogTitle>
+                <UI.DialogDescription>
+                  Create a container, add an item, or define a custom item type.
+                </UI.DialogDescription>
+              </UI.DialogHeader>
+
+              <AddItemForm
+                collectionId={params.collectionId}
+                onSuccess={handleFormSuccess}
+              />
+            </UI.DialogContent>
+          </UI.Dialog>
+
+          {/* Publish / Unpublish collection dialog */}
+          <UI.Dialog
+            open={isPublishDialogOpen}
+            onOpenChange={setIsPublishDialogOpen}
+          >
+            <UI.DialogTrigger asChild>
+              <UI.Button variant="outline">
+                {isPublic ? (
+                  <>
+                    <Lock className="h-4 w-4 mr-2" />
+                    Make Private
+                  </>
+                ) : (
+                  <>
+                    <Share className="h-4 w-4 mr-2" />
+                    Publish
+                  </>
+                )}
               </UI.Button>
             </UI.DialogTrigger>
-          </div>
+            <UI.DialogContent>
+              <UI.DialogHeader>
+                <UI.DialogTitle>
+                  {isPublic ? "Make collection private" : "Publish collection"}
+                </UI.DialogTitle>
+                <UI.DialogDescription>
+                  {isPublic
+                    ? "This collection will be hidden from the public feed and other users."
+                    : "Are you sure you want to publish this collection to the public feed?"}
+                </UI.DialogDescription>
+              </UI.DialogHeader>
 
-          <UI.DialogContent className="sm:max-w-[425px]">
-            <UI.DialogHeader>
-              <UI.DialogTitle>Add new</UI.DialogTitle>
-              <UI.DialogDescription>
-                Create your container here or add an item. Click save when
-                you're done.
-              </UI.DialogDescription>
-            </UI.DialogHeader>
-
-            <AddItemForm
-              collectionId={params.collectionId}
-              onSuccess={handleFormSuccess}
-            />
-          </UI.DialogContent>
-        </UI.Dialog>
-
-        {/* Publish collection dialog */}
-        <UI.Dialog
-          open={isPublishDialogOpen}
-          onOpenChange={setIsPublishDialogOpen}
-        >
-          <UI.DialogTrigger asChild>
-            <UI.Button variant="outline">
-              <Share className="h-5 w-5 mr-1" />
-              Publish
-            </UI.Button>
-          </UI.DialogTrigger>
-          <UI.DialogContent>
-            <UI.DialogHeader>
-              <UI.DialogTitle>Publish</UI.DialogTitle>
-              <UI.DialogDescription>
-                Are you sure you want to publish this collection?
-              </UI.DialogDescription>
-            </UI.DialogHeader>
-
-            <div className="flex justify-end gap-4">
-              <UI.Button
-                variant="outline"
-                onClick={() => setIsPublishDialogOpen(false)}
-              >
-                Cancel
-              </UI.Button>
-              <UI.Button onClick={handlePublish}>Publish</UI.Button>
-            </div>
-          </UI.DialogContent>
-        </UI.Dialog>
-      </div>
+              <div className="flex justify-end gap-3 mt-2">
+                <UI.Button
+                  variant="outline"
+                  onClick={() => setIsPublishDialogOpen(false)}
+                >
+                  Cancel
+                </UI.Button>
+                <UI.Button onClick={handleTogglePublish}>
+                  {isPublic ? "Make Private" : "Publish"}
+                </UI.Button>
+              </div>
+            </UI.DialogContent>
+          </UI.Dialog>
+        </div>
+      )}
 
       <ItemView item={itemToDisplay} />
 
       <UI.ResizablePanelGroup
         direction="horizontal"
-        className="min-h-[200px] max-w rounded-lg border md:min-w-[450px] mt-4"
+        className="min-h-[260px] rounded-lg border mt-4"
       >
+        {/* Loose Items Panel */}
         <UI.ResizablePanel defaultSize={50}>
           <div className="flex flex-col h-full">
-            <div className="flex gap-2 items-center p-4 mb-4 border-b">
+            <div className="flex gap-2 items-center p-4 border-b">
               <Component className="h-5 w-5" />
-              <h2 className="text-xl font-semibold">Items</h2>
+              <h2 className="text-xl font-semibold">
+                Items ({itemsWithoutContainers.length})
+              </h2>
             </div>
 
-            {/* ITEMS LIST  */}
-            <UI.ScrollArea className="flex-1 max-h-[800px] overflow-auto">
+            <UI.ScrollArea className="flex-1 max-h-[700px] overflow-auto">
               <div className="p-4 space-y-2">
-                {itemsWithoutContainers.map((item: Item) => (
-                  <div
-                    key={item.itemId}
-                    className={` p-2 rounded-md flex gap-2 items-center transition-colors ${
-                      itemToDisplay?.itemId === item.itemId
-                        ? "bg-primary text-primary-foreground"
-                        : "bg-card hover:bg-muted"
-                    }`}
-                    onMouseEnter={() => setShowActions(item.itemId)}
-                  >
-                    <div
-                      onClick={() => toggleItemView(item)}
-                      className={`flex-[0_0_90%]
-                      p-3 rounded-md cursor-pointer 
-                    `}
-                    >
-                      <h3 className="font-medium">{item.itemName}</h3>
-                      <p
-                        className={`text-sm ${
-                          itemToDisplay?.itemId === item.itemId
-                            ? "text-primary-foreground/80"
-                            : "text-muted-foreground"
+                {itemsWithoutContainers.length > 0 ? (
+                  itemsWithoutContainers.map((item: Item) => {
+                    const selected = itemToDisplay?.itemId === item.itemId;
+                    return (
+                      <div
+                        key={item.itemId}
+                        className={`p-2 rounded-md flex gap-2 items-center justify-between transition-colors ${
+                          selected
+                            ? "bg-primary text-primary-foreground"
+                            : "bg-card hover:bg-muted border"
                         }`}
                       >
-                        {item.description}
-                      </p>
-                      <p
-                        className={`text-sm ${
-                          itemToDisplay?.itemId === item.itemId
-                            ? "text-primary-foreground/80"
-                            : "text-muted-foreground"
-                        }`}
-                      >
-                        Quantity: {item.quantity}
-                      </p>
-                    </div>
-                    {/* Item Actions */}
-                    {itemToDisplay?.itemId == item.itemId && (
-                      <UI.DropdownMenu>
-                        <UI.DropdownMenuTrigger asChild>
-                          <UI.Button
-                            variant="ghost"
-                            size="icon"
-                            className="flex-[0_05%]"
+                        <div
+                          onClick={() => toggleItemView(item)}
+                          className="flex-1 min-w-0 p-2 rounded-md cursor-pointer"
+                        >
+                          <div className="flex items-center gap-2">
+                            <h3 className="font-medium truncate">
+                              {item.itemName}
+                            </h3>
+                            <UI.Badge
+                              variant={selected ? "secondary" : "outline"}
+                              className="text-xs shrink-0"
+                            >
+                              {item.itemType}
+                            </UI.Badge>
+                          </div>
+                          {item.description && (
+                            <p
+                              className={`text-sm mt-0.5 line-clamp-2 ${
+                                selected
+                                  ? "text-primary-foreground/80"
+                                  : "text-muted-foreground"
+                              }`}
+                            >
+                              {item.description}
+                            </p>
+                          )}
+                          <p
+                            className={`text-xs mt-1 ${
+                              selected
+                                ? "text-primary-foreground/80"
+                                : "text-muted-foreground"
+                            }`}
                           >
-                            <Settings className="h-10 w-10" />
-                            <span className="sr-only">Open menu</span>
-                          </UI.Button>
-                        </UI.DropdownMenuTrigger>
+                            Quantity: {item.quantity}
+                          </p>
+                        </div>
 
-                        <UI.DropdownMenuContent align="end">
-                          <UI.DropdownMenuGroup>
-                            <UI.DropdownMenuSub>
-                              <UI.DropdownMenuSubTrigger>
-                                Move to a container
-                              </UI.DropdownMenuSubTrigger>
-                              <UI.DropdownMenuPortal>
-                                <UI.DropdownMenuSubContent>
-                                  {containers.map((container: any) => (
-                                    <UI.DropdownMenuItem
-                                      key={container.containerId}
-                                      onClick={() =>
-                                        handleMoveItemToContainer(
-                                          item.itemId,
-                                          container.containerId
-                                        )
-                                      }
-                                    >
-                                      {container.name}
-                                    </UI.DropdownMenuItem>
-                                  ))}
-                                  <UI.DropdownMenuSeparator />
-                                  <UI.DropdownMenuItem
-                                    className="text-muted-foreground"
-                                    onClick={() => {}}
-                                  >
-                                    Create new container
-                                  </UI.DropdownMenuItem>
-                                </UI.DropdownMenuSubContent>
-                              </UI.DropdownMenuPortal>
-                            </UI.DropdownMenuSub>
-                          </UI.DropdownMenuGroup>
+                        {isOwner && (
+                          <UI.DropdownMenu>
+                            <UI.DropdownMenuTrigger asChild>
+                              <UI.Button
+                                variant="ghost"
+                                size="icon"
+                                className="h-8 w-8 shrink-0"
+                              >
+                                <Settings className="h-4 w-4" />
+                                <span className="sr-only">Item actions</span>
+                              </UI.Button>
+                            </UI.DropdownMenuTrigger>
 
-                          <UI.DropdownMenuItem
-                            onClick={() => (
-                              setItemToEdit(item), setIsEditDialogOpen(true)
-                            )}
-                          >
-                            <Pencil className="mr-2 h-4 w-4" />
-                            Edit
-                          </UI.DropdownMenuItem>
+                            <UI.DropdownMenuContent align="end">
+                              {containers.length > 0 && (
+                                <UI.DropdownMenuGroup>
+                                  <UI.DropdownMenuSub>
+                                    <UI.DropdownMenuSubTrigger>
+                                      Move to a container
+                                    </UI.DropdownMenuSubTrigger>
+                                    <UI.DropdownMenuPortal>
+                                      <UI.DropdownMenuSubContent>
+                                        {containers.map((container) => (
+                                          <UI.DropdownMenuItem
+                                            key={container.containerId}
+                                            onClick={() =>
+                                              handleMoveItemToContainer(
+                                                item.itemId,
+                                                container.containerId
+                                              )
+                                            }
+                                          >
+                                            {container.name}
+                                          </UI.DropdownMenuItem>
+                                        ))}
+                                      </UI.DropdownMenuSubContent>
+                                    </UI.DropdownMenuPortal>
+                                  </UI.DropdownMenuSub>
+                                </UI.DropdownMenuGroup>
+                              )}
 
-                          <UI.DropdownMenuSeparator />
+                              <UI.DropdownMenuItem
+                                onClick={() => {
+                                  setItemToEdit(item);
+                                  setIsEditDialogOpen(true);
+                                }}
+                              >
+                                <Pencil className="mr-2 h-4 w-4" />
+                                Edit
+                              </UI.DropdownMenuItem>
 
-                          <UI.DropdownMenuItem
-                            className="text-destructive focus:text-destructive"
-                            onClick={() => (
-                              setDeleteDialogOpen(true),
-                              setItemToDelete(item.itemId)
-                            )}
-                          >
-                            <Trash2 className="mr-2 h-4 w-4" />
-                            Delete
-                          </UI.DropdownMenuItem>
-                        </UI.DropdownMenuContent>
-                      </UI.DropdownMenu>
-                    )}
-                  </div>
-                ))}
+                              <UI.DropdownMenuSeparator />
+
+                              <UI.DropdownMenuItem
+                                className="text-destructive focus:text-destructive"
+                                onClick={() => {
+                                  setItemToDelete(item.itemId);
+                                  setDeleteDialogOpen(true);
+                                }}
+                              >
+                                <Trash2 className="mr-2 h-4 w-4" />
+                                Delete
+                              </UI.DropdownMenuItem>
+                            </UI.DropdownMenuContent>
+                          </UI.DropdownMenu>
+                        )}
+                      </div>
+                    );
+                  })
+                ) : (
+                  <p className="text-sm text-muted-foreground text-center py-8">
+                    No ungrouped items in this collection.
+                  </p>
+                )}
               </div>
             </UI.ScrollArea>
           </div>
@@ -373,147 +435,176 @@ export default function CollectionPage() {
 
         <UI.ResizableHandle withHandle />
 
+        {/* Containers Panel */}
         <UI.ResizablePanel defaultSize={50}>
           <div className="flex flex-col h-full">
-            <div className="flex p-4 mb-4 border-b items-center gap-2">
+            <div className="flex p-4 border-b items-center gap-2">
               <Package className="h-5 w-5" />
-              <h2 className="text-xl font-semibold">Containers</h2>
+              <h2 className="text-xl font-semibold">
+                Containers ({containers.length})
+              </h2>
             </div>
 
-            {/* CONTAINERS LIST  */}
-            <UI.ScrollArea className="flex-1 max-h-[800px] overflow-auto">
+            <UI.ScrollArea className="flex-1 max-h-[700px] overflow-auto">
               <div className="p-4 space-y-4">
-                {containers.map((container: any) => (
-                  <div
-                    key={container.containerId}
-                    className="bg-white p-4 rounded-md shadow-sm hover:shadow transition-shadow"
-                  >
-                    <div className="flex items-center justify-between mb-2 group">
-                      <h3 className="font-medium">
-                        <PackageOpen className="h-4 w-4 mr-2 text-muted-foreground" />
-                        {container.name}
-                      </h3>
-                      <UI.DropdownMenu>
-                        <UI.DropdownMenuTrigger asChild>
-                          <UI.Button
-                            variant="ghost"
-                            size="sm"
-                            className="h-8 w-8 p-0 opacity-0 group-hover:opacity-70 hover:opacity-100 transition-opacity"
-                          >
-                            <MoreVertical className="h-4 w-4" />
-                            <span className="sr-only">Container actions</span>
-                          </UI.Button>
-                        </UI.DropdownMenuTrigger>
-                        <UI.DropdownMenuContent align="end">
-                          <UI.DropdownMenuItem>
-                            <Pencil className="mr-2 h-4 w-4" />
-                            Edit container
-                          </UI.DropdownMenuItem>
-                          <UI.DropdownMenuSeparator />
-                          <UI.DropdownMenuItem
-                            className="text-destructive focus:text-destructive"
-                            onClick={() => (
-                              setContainerToDelete(container.containerId),
-                              setDeleteContainerDialogOpen(true)
-                            )}
-                          >
-                            <Trash2 className="mr-2 h-4 w-4" />
-                            Delete container
-                          </UI.DropdownMenuItem>
-                        </UI.DropdownMenuContent>
-                      </UI.DropdownMenu>
-                    </div>
+                {containers.length > 0 ? (
+                  containers.map((container) => (
+                    <div
+                      key={container.containerId}
+                      className="bg-card border p-4 rounded-md shadow-sm"
+                    >
+                      <div className="flex items-center justify-between mb-2">
+                        <h3 className="font-medium flex items-center gap-2">
+                          <PackageOpen className="h-4 w-4 text-muted-foreground" />
+                          {container.name}
+                        </h3>
+                        {isOwner && (
+                          <UI.DropdownMenu>
+                            <UI.DropdownMenuTrigger asChild>
+                              <UI.Button
+                                variant="ghost"
+                                size="icon"
+                                className="h-8 w-8"
+                              >
+                                <MoreVertical className="h-4 w-4" />
+                                <span className="sr-only">Container actions</span>
+                              </UI.Button>
+                            </UI.DropdownMenuTrigger>
+                            <UI.DropdownMenuContent align="end">
+                              <UI.DropdownMenuItem
+                                className="text-destructive focus:text-destructive"
+                                onClick={() => {
+                                  setContainerToDelete(container.containerId);
+                                  setDeleteContainerDialogOpen(true);
+                                }}
+                              >
+                                <Trash2 className="mr-2 h-4 w-4" />
+                                Delete container
+                              </UI.DropdownMenuItem>
+                            </UI.DropdownMenuContent>
+                          </UI.DropdownMenu>
+                        )}
+                      </div>
 
-                    <div className="p-2 border-l-2 border-muted mt-2 space-y-1 rounded-md">
-                      {container.items &&
-                        container.items.map((item: any) => (
-                          <div
-                            key={item.itemId}
-                            className={`flex rounded-md gap-2 p-1 items-center ${
-                              itemToDisplay?.itemId === item.itemId
-                                ? "bg-primary text-primary-foreground"
-                                : "bg-card hover:bg-muted "
-                            }`}
-                          >
-                            <div
-                              onClick={() => toggleItemView(item)}
-                              className={` flex-[0_0_90%]
-                          p-3 rounded-md cursor-pointer transition-colors 
-                          `}
-                            >
-                              <h3 className="text-medium">{item.itemName}</h3>
-                              <p
-                                className={`text-sm ${
-                                  itemToDisplay?.itemId === item.itemId
-                                    ? "text-primary-foreground/80"
-                                    : "text-muted-foreground"
+                      <div className="p-2 border-l-2 border-muted mt-2 space-y-1.5">
+                        {container.items && container.items.length > 0 ? (
+                          container.items.map((item: Item) => {
+                            const selected =
+                              itemToDisplay?.itemId === item.itemId;
+                            return (
+                              <div
+                                key={item.itemId}
+                                className={`flex rounded-md gap-2 p-1.5 items-center justify-between transition-colors ${
+                                  selected
+                                    ? "bg-primary text-primary-foreground"
+                                    : "bg-card hover:bg-muted"
                                 }`}
                               >
-                                {item.description}
-                              </p>
-                              <p
-                                className={`text-sm ${
-                                  itemToDisplay?.itemId === item.itemId
-                                    ? "text-primary-foreground/80"
-                                    : "text-muted-foreground"
-                                }`}
-                              >
-                                Quantity: {item.quantity}
-                              </p>
-                            </div>
-
-                            {/* Item Actions */}
-                            {itemToDisplay?.itemId == item.itemId && (
-                              <UI.DropdownMenu>
-                                <UI.DropdownMenuTrigger asChild>
-                                  <UI.Button
-                                    variant="ghost"
-                                    size="icon"
-                                    className="flex-[0_10%]"
+                                <div
+                                  onClick={() => toggleItemView(item)}
+                                  className="flex-1 min-w-0 p-2 rounded-md cursor-pointer"
+                                >
+                                  <div className="flex items-center gap-2">
+                                    <h4 className="font-medium truncate">
+                                      {item.itemName}
+                                    </h4>
+                                    <UI.Badge
+                                      variant={
+                                        selected ? "secondary" : "outline"
+                                      }
+                                      className="text-xs shrink-0"
+                                    >
+                                      {item.itemType}
+                                    </UI.Badge>
+                                  </div>
+                                  {item.description && (
+                                    <p
+                                      className={`text-sm mt-0.5 line-clamp-2 ${
+                                        selected
+                                          ? "text-primary-foreground/80"
+                                          : "text-muted-foreground"
+                                      }`}
+                                    >
+                                      {item.description}
+                                    </p>
+                                  )}
+                                  <p
+                                    className={`text-xs mt-1 ${
+                                      selected
+                                        ? "text-primary-foreground/80"
+                                        : "text-muted-foreground"
+                                    }`}
                                   >
-                                    <Settings className="h-24 w-24" />
-                                    <span className="sr-only">Open menu</span>
-                                  </UI.Button>
-                                </UI.DropdownMenuTrigger>
-                                <UI.DropdownMenuContent align="end">
-                                  <UI.DropdownMenuItem
-                                    onClick={() =>
-                                      handleRemoveItemFromContainer(item.itemId)
-                                    }
-                                  >
-                                    Remove from container
-                                  </UI.DropdownMenuItem>
+                                    Quantity: {item.quantity}
+                                  </p>
+                                </div>
 
-                                  <UI.DropdownMenuItem
-                                    onClick={() => (
-                                      setItemToEdit(item),
-                                      setIsEditDialogOpen(true)
-                                    )}
-                                  >
-                                    <Pencil className="mr-2 h-4 w-4" />
-                                    Edit
-                                  </UI.DropdownMenuItem>
+                                {isOwner && (
+                                  <UI.DropdownMenu>
+                                    <UI.DropdownMenuTrigger asChild>
+                                      <UI.Button
+                                        variant="ghost"
+                                        size="icon"
+                                        className="h-8 w-8 shrink-0"
+                                      >
+                                        <Settings className="h-4 w-4" />
+                                        <span className="sr-only">
+                                          Item actions
+                                        </span>
+                                      </UI.Button>
+                                    </UI.DropdownMenuTrigger>
+                                    <UI.DropdownMenuContent align="end">
+                                      <UI.DropdownMenuItem
+                                        onClick={() =>
+                                          handleRemoveItemFromContainer(
+                                            item.itemId
+                                          )
+                                        }
+                                      >
+                                        Remove from container
+                                      </UI.DropdownMenuItem>
 
-                                  <UI.DropdownMenuSeparator />
+                                      <UI.DropdownMenuItem
+                                        onClick={() => {
+                                          setItemToEdit(item);
+                                          setIsEditDialogOpen(true);
+                                        }}
+                                      >
+                                        <Pencil className="mr-2 h-4 w-4" />
+                                        Edit
+                                      </UI.DropdownMenuItem>
 
-                                  <UI.DropdownMenuItem
-                                    className="text-destructive focus:text-destructive"
-                                    onClick={() => (
-                                      setDeleteDialogOpen(true),
-                                      setItemToDelete(item.itemId)
-                                    )}
-                                  >
-                                    <Trash2 className="mr-2 h-4 w-4" />
-                                    Delete
-                                  </UI.DropdownMenuItem>
-                                </UI.DropdownMenuContent>
-                              </UI.DropdownMenu>
-                            )}
-                          </div>
-                        ))}
+                                      <UI.DropdownMenuSeparator />
+
+                                      <UI.DropdownMenuItem
+                                        className="text-destructive focus:text-destructive"
+                                        onClick={() => {
+                                          setItemToDelete(item.itemId);
+                                          setDeleteDialogOpen(true);
+                                        }}
+                                      >
+                                        <Trash2 className="mr-2 h-4 w-4" />
+                                        Delete
+                                      </UI.DropdownMenuItem>
+                                    </UI.DropdownMenuContent>
+                                  </UI.DropdownMenu>
+                                )}
+                              </div>
+                            );
+                          })
+                        ) : (
+                          <p className="text-xs text-muted-foreground py-2 pl-2">
+                            Empty container
+                          </p>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  ))
+                ) : (
+                  <p className="text-sm text-muted-foreground text-center py-8">
+                    No containers created yet.
+                  </p>
+                )}
               </div>
             </UI.ScrollArea>
           </div>
@@ -521,17 +612,23 @@ export default function CollectionPage() {
       </UI.ResizablePanelGroup>
 
       {/* Edit Item Dialog */}
-      <UI.Dialog open={isEditDialogOpen} onOpenChange={setIsEditDialogOpen}>
-        <UI.DialogContent className="sm:max-w-[425px]">
+      <UI.Dialog
+        open={isEditDialogOpen}
+        onOpenChange={(open) => {
+          setIsEditDialogOpen(open);
+          if (!open) setItemToEdit(null);
+        }}
+      >
+        <UI.DialogContent className="sm:max-w-[460px] max-h-[90vh] overflow-y-auto">
           <UI.DialogHeader>
             <UI.DialogTitle>Edit Item</UI.DialogTitle>
             <UI.DialogDescription>
-              Edit your item here. Click submit when you're done.
+              Edit your item here. Click submit when you&apos;re done.
             </UI.DialogDescription>
           </UI.DialogHeader>
 
           {itemToEdit && (
-            <EditItemForm item={itemToEdit} onSucces={handleEditSucces} />
+            <EditItemForm item={itemToEdit} onSucces={handleEditSuccess} />
           )}
         </UI.DialogContent>
       </UI.Dialog>
@@ -556,7 +653,7 @@ export default function CollectionPage() {
             <UI.AlertDialogFooter>
               <UI.AlertDialogCancel>Cancel</UI.AlertDialogCancel>
               <UI.AlertDialogAction
-                onClick={async () => await handleDeleteItem(itemToDelete)}
+                onClick={() => handleDeleteItem(itemToDelete)}
                 className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
               >
                 Delete
@@ -579,16 +676,14 @@ export default function CollectionPage() {
                 Delete Container
               </UI.AlertDialogTitle>
               <UI.AlertDialogDescription>
-                This action cannot be undone. This will permanently delete the
-                container from the collection.
+                This action cannot be undone. Items inside the container will be
+                moved back to ungrouped items.
               </UI.AlertDialogDescription>
             </UI.AlertDialogHeader>
             <UI.AlertDialogFooter>
               <UI.AlertDialogCancel>Cancel</UI.AlertDialogCancel>
               <UI.AlertDialogAction
-                onClick={async () =>
-                  await handleDeleteContainer(containerToDelete)
-                }
+                onClick={() => handleDeleteContainer(containerToDelete)}
                 className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
               >
                 Delete

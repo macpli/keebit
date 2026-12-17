@@ -14,7 +14,7 @@ export default async function getItemType(){
 
     try {
         const { rows } = await pool.query(
-            `SELECT name FROM item_types WHERE "userId" = $1`,
+            `SELECT id, name, description, is_default FROM item_types WHERE "userId" = $1`,
             [session.user.id]
         );
         return rows;
